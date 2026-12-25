@@ -3711,6 +3711,31 @@ const rules = {
 
   function_subroutine_call: $ => $.subroutine_call,
 
+  // Calls that can be followed by a range in $.primary and $.constant_primary, e.g. f()[0], a.f()[3:0], f().b[1]
+  //
+  // LRM 13.4.1 requires the parentheses on these calls. Enforcing it here is needed because $.method_call allows
+  // omitting them: otherwise every a.b[i] would also be a candidate for a call a.b followed by a range.
+  //
+  // The dynamic precedences only rank readings of the same text, so that a call has the same tree with and without
+  // a range after it: $.hierarchical_identifier with $.select (a.size[0]) > built-in and static methods (q.size()[0],
+  // C::f()[0]) > $.tf_call (a.f()[0]) > remaining method calls.
+  _selectable_call: $ => alias($._selectable_subroutine_call, $.subroutine_call),
+  _selectable_nested_call: $ => alias($._selectable_call, $.function_subroutine_call),
+  _selectable_call_root: $ => seq(alias($._selectable_call, $.function_subroutine_call), repeat(seq('[', $.range_expression, ']'))),
+  _selectable_subroutine_call: $ => choice(
+    prec.dynamic(-6, alias($._lvalue_tf_call_parens, $.tf_call)),
+    $.system_tf_call,
+    alias($._selectable_method_call, $.method_call)
+  ),
+  _selectable_method_call: $ => choice(
+    prec.dynamic(-5, seq($._method_call_root, '.', alias($._built_in_method_call, $.method_call_body))),
+    prec.dynamic(-5, seq($._method_call_root, '::', alias($.static_method_call_body, $.method_call_body))),
+    prec.dynamic(-7, seq($._method_call_root, '.', alias($.static_method_call_body, $.method_call_body))),
+    // Member of a call result, e.g. f().b[1]: same tree as f().b
+    seq(alias($._selectable_call_root, $.primary), '.', alias($._selectable_member_body, $.method_call_body))
+  ),
+  _selectable_member_body: $ => field('name', $.method_identifier),
+
   list_of_arguments: $ => list_of_args($, 'list_of_arguments', $.expression),
 
   method_call: $ => choice(
@@ -3996,7 +4021,8 @@ const rules = {
     $.empty_unpacked_array_concatenation,
     seq($.constant_concatenation, optseq('[', $._constant_range_expression, ']')),
     seq($.constant_multiple_concatenation, optseq('[', $._constant_range_expression, ']')),
-    $.constant_function_call, // Out of LRM: original was 'seq($.constant_function_call, optseq('[', $._constant_range_expression, ']'))'
+    $.constant_function_call,
+    seq(alias($._selectable_nested_call, $.constant_function_call), repeat1(seq('[', $._constant_range_expression, ']'))), // repeat1 out of LRM: only one range allowed
     // $._constant_let_expression, // No need to add since it's syntax is the same as a tf_call/constant_function_call (true ambiguity that adds conflicts)
     paren_expr($.constant_mintypmax_expression),
     $.constant_cast,
@@ -4034,6 +4060,8 @@ const rules = {
     seq($.concatenation, optseq('[', $.range_expression, ']')),
     seq($.multiple_concatenation, optseq('[', $.range_expression, ']')),
     $.function_subroutine_call,
+    // Kept apart from the branch above so that a plain a.b[i] is never read as a call without parentheses plus a range
+    seq(alias($._selectable_call, $.function_subroutine_call), repeat1(seq('[', $.range_expression, ']'))), // repeat1 out of LRM: only one range allowed
     // $.let_expression,  // No need to add since its syntax is the same as a tf_call/subroutine_call (true ambiguity that adds conflicts)
     paren_expr($.mintypmax_expression),
     $.cast,
@@ -6296,6 +6324,19 @@ module.exports = grammar({
 
     // Out of LRM(#100): keep both tf_call and lvalue_tf_call alive until the next token
     [$.tf_call, $._lvalue_tf_call_parens],
+
+    // Keep a call and a call followed by a range ($._selectable_call) alive until the '[' that tells them apart:
+    //   1: x = f();
+    //   2: x = f()[0];
+    [$.subroutine_call, $._selectable_subroutine_call],
+    [$._selectable_method_call, $.method_call],
+    [$._selectable_method_call, $.method_call_body],
+    [$.static_method_call_body, $.method_call_body],
+    [$._selectable_call_root, $.primary],
+    [$._selectable_nested_call, $._selectable_call_root, $.primary],
+    // Same, but against a call result as an assignment target (#100), e.g. f()[0] = x
+    [$._selectable_subroutine_call, $.variable_lvalue],
+    [$.tf_call, $.constant_primary, $._lvalue_tf_call_parens],
   ],
 
 });
